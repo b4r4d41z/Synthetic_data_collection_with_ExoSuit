@@ -23,12 +23,15 @@ import test_v1_manipulation_scenes as existing
 import test_recording_pipeline as recording
 from test_physics_object_pool import LiveBody, module as physics
 from isaac_eff_control.scenarios import DEFAULT, scenario, scenario_for_stage
-from isaac_eff_control.bfm_contract import scene_configuration, state_defaults
+from isaac_eff_control.bfm_contract import (
+    LEFT_ARM_JOINTS, RIGHT_ARM_JOINTS, arm_target_processing, scene_configuration, state_defaults,
+)
 
 ROOT = v3.ROOT
 NAME = 'v1_manipulation_orange_left'
 DIRECTORY = ROOT/'models/stages'/NAME
 CONFIG = DIRECTORY/'sorting_scene.json'
+READY_NAME = 'v1_2_manipulation_orange_left'
 OBJECT = '/World/Task/Things/orange2'
 CONTAINER = '/World/container_b04'
 ASSET = 'models/addons/objects/fruits_veggies/orange2.usd'
@@ -243,8 +246,9 @@ class OrangeLeftTests(unittest.TestCase):
         with patch('setuptools.setup') as setup:
             runpy.run_path(str(ROOT/'exo2isaacsim/src/isaac_eff_control/setup.py'))
         files=dict(setup.call_args.kwargs['data_files'])
-        self.assertEqual(files['share/isaac_eff_control/scenarios/'+NAME],
-                         ['../../../models/stages/'+NAME+'/sorting_scene.json'])
+        for name in (NAME, READY_NAME):
+            self.assertEqual(files['share/isaac_eff_control/scenarios/'+name],
+                             ['../../../models/stages/'+name+'/sorting_scene.json'])
         import isaac_eff_control.scenarios as registry
         with tempfile.TemporaryDirectory() as temporary:
             share=Path(temporary)/'share'
@@ -313,6 +317,115 @@ class OrangeLeftTests(unittest.TestCase):
                     for key in ('asset_path','position','yaw','container_position','body_poses'):
                         self.assertEqual(x[key],y[key],(name,key))
                     self.assertEqual(x.get('layout'),y.get('layout'))
+
+
+class OrangeLeftReadyTests(unittest.TestCase):
+    def setUp(self):
+        self.entry = scenario(READY_NAME, ROOT)
+        self.stage = Usd.Stage.Open(str(self.entry['stage']))
+        self.data = runtime.load_configuration(self.entry['config'], ROOT)
+
+    def test_config_asset_hashes_and_seeded_plans_match_orange_left(self):
+        expected = json.loads(CONFIG.read_text())
+        provenance = self.data['provenance']
+        pool = ROOT/provenance['fruit_pool_asset']
+        self.assertEqual(pool, self.entry['config'].with_name('things_pool.usda'))
+        self.assertEqual(pool.read_bytes(), (DIRECTORY/'things_pool.usda').read_bytes())
+        self.assertEqual(provenance['fruit_pool_sha256'], hashlib.sha256(pool.read_bytes()).hexdigest())
+        container = ROOT/provenance['container_asset']
+        self.assertEqual(provenance['container_asset_sha256'], hashlib.sha256(container.read_bytes()).hexdigest())
+        expected['scene'] = self.entry['scene']
+        expected['provenance'].update(
+            baseline_commit='3861d1260452fff40c2b677ccafa7590f50935fa',
+            fruit_pool_asset=str(pool.relative_to(ROOT)),
+            scene_sha256=hashlib.sha256(self.entry['stage'].read_bytes()).hexdigest(),
+        )
+        self.assertEqual(self.data, expected)
+
+        before = Usd.Stage.Open(str(DIRECTORY/'stage_manipulation.usda'))
+        table = self.data['randomization']['table_prim_path']
+        for path in (table, OBJECT, CONTAINER, '/World/Task/ThingsParking'):
+            existing.compare_prims(self, before, self.stage, path)
+        original = runtime.SceneRandomizer(before, json.loads(CONFIG.read_text()), ROOT)
+        ready = runtime.SceneRandomizer(self.stage, self.data, ROOT)
+        for planner in (original, ready):
+            planner.rng.seed(7)
+        with patch.object(runtime, 'tabletop_triangles', return_value=v3.TABLE):
+            for _ in range(12):
+                before_plan, ready_plan = original.randomize(), ready.randomize()
+                for key in ('scenario', 'layout', 'asset_path', 'object_prim_path',
+                            'container_prim_path', 'body_poses', 'placement_regions'):
+                    self.assertEqual(ready_plan[key], before_plan[key], key)
+
+    def test_ready_arm_transforms_match_physx_joint_frames_and_drive_targets(self):
+        robot_path = self.data['provenance']['robot_root']
+        robot = self.stage.GetPrimAtPath(robot_path)
+        self.assertEqual(robot.GetVariantSet('Physics').GetVariantSelection(), 'physx')
+        articulation = self.stage.GetPrimAtPath(self.data['parameters']['articulation_prim_path'])
+        self.assertTrue(articulation.HasAPI(UsdPhysics.ArticulationRootAPI))
+        before = Usd.Stage.Open(str(DIRECTORY/'stage_manipulation.usda'))
+        cache = UsdGeom.XformCache()
+        for path in (robot_path, robot_path+'/Geometry/base_link'):
+            self.assertEqual(cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(path)),
+                             cache.GetLocalToWorldTransform(before.GetPrimAtPath(path)))
+
+        joints = {p.GetName(): UsdPhysics.RevoluteJoint(p) for p in Usd.PrimRange(robot)
+                  if p.IsA(UsdPhysics.RevoluteJoint)}
+        limits = arm_target_processing()['joint_limits']
+        axes = {'X': Gf.Vec3d.XAxis(), 'Y': Gf.Vec3d.YAxis(), 'Z': Gf.Vec3d.ZAxis()}
+        for name in (*LEFT_ARM_JOINTS, *RIGHT_ARM_JOINTS):
+            with self.subTest(joint=name):
+                angle = -90 if name in ('zarm_l4_joint', 'zarm_r4_joint') else 0
+                joint = joints[name]
+                prim = joint.GetPrim()
+                self.assertIn('PhysicsJointStateAPI:angular', prim.GetMetadata('apiSchemas').GetAppliedItems())
+                self.assertEqual(prim.GetAttribute('state:angular:physics:position').Get(), angle)
+                self.assertEqual(prim.GetAttribute('state:angular:physics:velocity').Get(), 0)
+                drive = UsdPhysics.DriveAPI(prim, 'angular')
+                self.assertEqual(drive.GetTargetPositionAttr().Get(), angle)
+                self.assertEqual(drive.GetTargetVelocityAttr().Get(), 0)
+                self.assertLessEqual(joint.GetLowerLimitAttr().Get(), angle)
+                self.assertLessEqual(angle, joint.GetUpperLimitAttr().Get())
+                self.assertLessEqual(limits[name][0], np.radians(angle))
+                self.assertLessEqual(np.radians(angle), limits[name][1])
+                link = UsdPhysics.RigidBodyAPI(self.stage.GetPrimAtPath(joint.GetBody1Rel().GetTargets()[0]))
+                self.assertEqual(link.GetVelocityAttr().Get(), Gf.Vec3f(0))
+                self.assertEqual(link.GetAngularVelocityAttr().Get(), Gf.Vec3f(0))
+
+                # With USD row vectors, frame 1 in world space equals the
+                # joint rotation followed by frame 0 in world space.
+                frames = []
+                for body_rel, pos_attr, rot_attr in (
+                    (joint.GetBody0Rel(), joint.GetLocalPos0Attr(), joint.GetLocalRot0Attr()),
+                    (joint.GetBody1Rel(), joint.GetLocalPos1Attr(), joint.GetLocalRot1Attr()),
+                ):
+                    body = self.stage.GetPrimAtPath(body_rel.GetTargets()[0])
+                    frame = Gf.Matrix4d().SetRotate(Gf.Quatd(rot_attr.Get()))
+                    frame.SetTranslateOnly(Gf.Vec3d(pos_attr.Get()))
+                    frames.append(frame * cache.GetLocalToWorldTransform(body))
+                rotation = Gf.Matrix4d().SetRotate(Gf.Rotation(axes[joint.GetAxisAttr().Get()], angle))
+                self.assertTrue(Gf.IsClose(frames[1], rotation * frames[0], 1e-6))
+
+    def test_palms_raise_and_wrist_camera_mounts_are_preserved(self):
+        before = Usd.Stage.Open(str(DIRECTORY/'stage_manipulation.usda'))
+        robot_path = self.data['provenance']['robot_root']
+        with Usd.EditContext(before, before.GetSessionLayer()):
+            before.GetPrimAtPath(robot_path).GetVariantSet('Physics').SetVariantSelection('physx')
+        params = self.data['parameters']
+        cache = UsdGeom.XformCache()
+        for path in (params['left_eef_prim_path'], params['eef_prim_path']):
+            lowered = cache.GetLocalToWorldTransform(before.GetPrimAtPath(path)).ExtractTranslation()
+            ready = cache.GetLocalToWorldTransform(self.stage.GetPrimAtPath(path)).ExtractTranslation()
+            self.assertGreater(ready[0] - lowered[0], .18)
+            self.assertGreater(ready[2] - lowered[2], .18)
+        robot = self.stage.GetPrimAtPath(robot_path)
+        cameras = [p for p in Usd.PrimRange(robot) if p.IsA(UsdGeom.Camera)]
+        self.assertEqual(len(cameras), 3)
+        for camera in cameras:
+            mount = camera.GetParent()
+            if camera.GetName() != 'head_camera':
+                mount = mount.GetParent()
+            existing.compare_prims(self, before, self.stage, str(mount.GetPath()))
 
 
 class OrangeRecorderTests(unittest.TestCase):

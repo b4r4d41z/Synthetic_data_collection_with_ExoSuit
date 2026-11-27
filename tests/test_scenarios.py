@@ -91,9 +91,10 @@ class RegistryTests(unittest.TestCase):
             packages=SimpleNamespace(get_package_share_directory=lambda _:str(root/'share'))
             with patch.object(registry,'__file__',str(root/'install/scenarios.py')), \
                     patch.dict(sys.modules,{'ament_index_python.packages':packages}):
-                entry=registry.scenario('sorting_experimental')
-                self.assertIsNone(entry['stage'])
-                self.assertEqual(entry['config'],root/'share/scenarios/sorting_experimental/sorting_scene_v3.json')
+                for name, (_, filename) in SCENARIOS.items():
+                    entry=registry.scenario(name)
+                    self.assertIsNone(entry['stage'])
+                    self.assertEqual(entry['config'],root/'share/scenarios'/name/filename)
 
 
 class RecorderScenarioTests(unittest.TestCase):
@@ -144,7 +145,9 @@ class CompositionTests(unittest.TestCase):
             body=stage.GetPrimAtPath('/World/s40_sharpa_two_cameras')
             # The stable layer intentionally keeps its original unsaved variant;
             # select PhysX only in the test session for topology comparison.
-            if name!='sorting_experimental':
+            if name in ('sorting_experimental', 'v1_2_manipulation_orange_left'):
+                self.assertEqual(body.GetVariantSet('Physics').GetVariantSelection(),'physx')
+            else:
                 self.assertEqual(body.GetVariantSet('Physics').GetVariantSelection(),'')
                 with Usd.EditContext(stage,stage.GetSessionLayer()):
                     body.GetVariantSet('Physics').SetVariantSelection('physx')
@@ -156,5 +159,6 @@ class CompositionTests(unittest.TestCase):
             self.assertEqual(stage.GetRootLayer().subLayerPaths,
                              (['fruit_pool.usda'] if name=='v1_manipulation_one_side_right' else
                               ['things_pool.usda','../v1_manipulation_one_side_right/stage_sorting_v1.usd']
-                              if name in ('v1_manipulation_ambidextrous','v1_manipulation_orange_left')
+                              if name in ('v1_manipulation_ambidextrous','v1_manipulation_orange_left',
+                                          'v1_2_manipulation_orange_left')
                               else ['things_pool.usda','stage_sorting_v2.usda']))
