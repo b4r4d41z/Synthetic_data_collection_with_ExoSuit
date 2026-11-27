@@ -1,0 +1,238 @@
+#usda 1.0
+# Stable V1 robot/environment; scenario-local single-orange pool.
+# READY arm transforms and PhysX initial state are local to this stage.
+(
+    defaultPrim = "World"
+    metersPerUnit = 1
+    upAxis = "Z"
+    timeCodesPerSecond = 60
+    startTimeCode = 0
+    endTimeCode = 1000000
+    subLayers = [
+        @things_pool.usda@,
+        @../v1_manipulation_one_side_right/stage_sorting_v1.usd@
+    ]
+)
+
+over "World"
+{
+    over "Task"
+    {
+        over "Fruits" (active = false) {}
+        over "Parking" (active = false) {}
+    }
+
+    over "s40_sharpa_two_cameras" (
+        variants = {
+            string Physics = "physx"
+        }
+    )
+    {
+        over "Geometry"
+        {
+            over "base_link"
+            {
+                # Match link transforms to the revolute joint frames so READY
+                # is visible while stopped and agrees with the physics state.
+                # USD angular joint positions and drive targets use degrees.
+                over "zarm_l1_link"
+                {
+                    double3 xformOp:translate = (-0.0175, 0.25886, 0.3245)
+                    quatf xformOp:orient = (1, 0, 0, 0)
+                    vector3f physics:velocity = (0, 0, 0)
+                    vector3f physics:angularVelocity = (0, 0, 0)
+
+                    over "zarm_l1_joint"
+                    {
+                        float state:angular:physics:position = 0
+                        float state:angular:physics:velocity = 0
+                    }
+
+                    over "zarm_l2_link"
+                    {
+                        double3 xformOp:translate = (0, 0, 0)
+                        quatf xformOp:orient = (1, 0, 0, 0)
+                        vector3f physics:velocity = (0, 0, 0)
+                        vector3f physics:angularVelocity = (0, 0, 0)
+
+                        over "zarm_l2_joint"
+                        {
+                            float state:angular:physics:position = 0
+                            float state:angular:physics:velocity = 0
+                        }
+
+                        over "zarm_l3_link"
+                        {
+                            double3 xformOp:translate = (0, 0, 0)
+                            quatf xformOp:orient = (1, 0, 0, 0)
+                            vector3f physics:velocity = (0, 0, 0)
+                            vector3f physics:angularVelocity = (0, 0, 0)
+
+                            over "zarm_l3_joint"
+                            {
+                                float state:angular:physics:position = 0
+                                float state:angular:physics:velocity = 0
+                            }
+
+                            over "zarm_l4_link"
+                            {
+                                double3 xformOp:translate = (0, 0, -0.1646)
+                                quatf xformOp:orient = (0.70710678, 0, -0.70710678, 0)
+                                vector3f physics:velocity = (0, 0, 0)
+                                vector3f physics:angularVelocity = (0, 0, 0)
+
+                                over "zarm_l4_joint"
+                                {
+                                    float drive:angular:physics:targetPosition = -90
+                                    float state:angular:physics:position = -90
+                                    float state:angular:physics:velocity = 0
+                                }
+
+                                over "zarm_l5_link"
+                                {
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                    vector3f physics:velocity = (0, 0, 0)
+                                    vector3f physics:angularVelocity = (0, 0, 0)
+
+                                    over "zarm_l5_joint"
+                                    {
+                                        float state:angular:physics:position = 0
+                                        float state:angular:physics:velocity = 0
+                                    }
+
+                                    over "zarm_l6_link"
+                                    {
+                                        double3 xformOp:translate = (0, 0, -0.13205)
+                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                        vector3f physics:velocity = (0, 0, 0)
+                                        vector3f physics:angularVelocity = (0, 0, 0)
+
+                                        over "zarm_l6_joint"
+                                        {
+                                            float state:angular:physics:position = 0
+                                            float state:angular:physics:velocity = 0
+                                        }
+
+                                        over "zarm_l7_link"
+                                        {
+                                            double3 xformOp:translate = (0, 0, -0.059)
+                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                            vector3f physics:velocity = (0, 0, 0)
+                                            vector3f physics:angularVelocity = (0, 0, 0)
+
+                                            over "zarm_l7_joint"
+                                            {
+                                                float state:angular:physics:position = 0
+                                                float state:angular:physics:velocity = 0
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                over "zarm_r1_link"
+                {
+                    double3 xformOp:translate = (-0.0175, -0.25886, 0.3245)
+                    quatf xformOp:orient = (1, 0, 0, 0)
+                    vector3f physics:velocity = (0, 0, 0)
+                    vector3f physics:angularVelocity = (0, 0, 0)
+
+                    over "zarm_r1_joint"
+                    {
+                        float state:angular:physics:position = 0
+                        float state:angular:physics:velocity = 0
+                    }
+
+                    over "zarm_r2_link"
+                    {
+                        double3 xformOp:translate = (0, 0, 0)
+                        quatf xformOp:orient = (1, 0, 0, 0)
+                        vector3f physics:velocity = (0, 0, 0)
+                        vector3f physics:angularVelocity = (0, 0, 0)
+
+                        over "zarm_r2_joint"
+                        {
+                            float state:angular:physics:position = 0
+                            float state:angular:physics:velocity = 0
+                        }
+
+                        over "zarm_r3_link"
+                        {
+                            double3 xformOp:translate = (0, 0, 0)
+                            quatf xformOp:orient = (1, 0, 0, 0)
+                            vector3f physics:velocity = (0, 0, 0)
+                            vector3f physics:angularVelocity = (0, 0, 0)
+
+                            over "zarm_r3_joint"
+                            {
+                                float state:angular:physics:position = 0
+                                float state:angular:physics:velocity = 0
+                            }
+
+                            over "zarm_r4_link"
+                            {
+                                double3 xformOp:translate = (0, 0, -0.1646)
+                                quatf xformOp:orient = (0.70710678, 0, -0.70710678, 0)
+                                vector3f physics:velocity = (0, 0, 0)
+                                vector3f physics:angularVelocity = (0, 0, 0)
+
+                                over "zarm_r4_joint"
+                                {
+                                    float drive:angular:physics:targetPosition = -90
+                                    float state:angular:physics:position = -90
+                                    float state:angular:physics:velocity = 0
+                                }
+
+                                over "zarm_r5_link"
+                                {
+                                    double3 xformOp:translate = (0, 0, 0)
+                                    quatf xformOp:orient = (1, 0, 0, 0)
+                                    vector3f physics:velocity = (0, 0, 0)
+                                    vector3f physics:angularVelocity = (0, 0, 0)
+
+                                    over "zarm_r5_joint"
+                                    {
+                                        float state:angular:physics:position = 0
+                                        float state:angular:physics:velocity = 0
+                                    }
+
+                                    over "zarm_r6_link"
+                                    {
+                                        double3 xformOp:translate = (0, 0, -0.13205)
+                                        quatf xformOp:orient = (1, 0, 0, 0)
+                                        vector3f physics:velocity = (0, 0, 0)
+                                        vector3f physics:angularVelocity = (0, 0, 0)
+
+                                        over "zarm_r6_joint"
+                                        {
+                                            float state:angular:physics:position = 0
+                                            float state:angular:physics:velocity = 0
+                                        }
+
+                                        over "zarm_r7_link"
+                                        {
+                                            double3 xformOp:translate = (0, 0, -0.059)
+                                            quatf xformOp:orient = (1, 0, 0, 0)
+                                            vector3f physics:velocity = (0, 0, 0)
+                                            vector3f physics:angularVelocity = (0, 0, 0)
+
+                                            over "zarm_r7_joint"
+                                            {
+                                                float state:angular:physics:position = 0
+                                                float state:angular:physics:velocity = 0
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
