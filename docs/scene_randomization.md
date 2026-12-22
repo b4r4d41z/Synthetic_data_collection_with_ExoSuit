@@ -117,36 +117,43 @@ bash start_isaac_control.sh
 Use one of the following instead of the simulator launch above.
 
 ```bash
-ORANGE_SPAWN_MODE=random bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-ORANGE_SPAWN_MODE=center bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-ORANGE_SPAWN_MODE=five_points bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-ORANGE_SPAWN_MODE=five_points SCENE_SEED=42 bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-OBSERVATION_SYNC=1 ORANGE_SPAWN_MODE=five_points SCENE_SEED=42 \
+SCENE_SEED=random ORANGE_SPAWN_MODE=random bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
+SCENE_SEED=random ORANGE_SPAWN_MODE=center bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
+SCENE_SEED=42 ORANGE_SPAWN_MODE=center bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
+OBSERVATION_SYNC=1 SCENE_SEED=random ORANGE_SPAWN_MODE=five_points \
   bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-SCENE_RESET_MODE=repeat SCENE_SEED=42 bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
-SCENE_RESET_MODE=new bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
+OBSERVATION_SYNC=1 SCENE_SEED=42 ORANGE_SPAWN_MODE=center \
+  bash launch_bfm_isaac.sh v1_3_manipulation_orange_left
 bash launch_bfm_isaac.sh v1_2_manipulation_orange_left
 ```
 
-- `SCENE_SEED` is a decimal unsigned 64-bit integer. It overrides the JSON
-  seed for the first episode. If both are absent, the simulator obtains a
-  seed from the OS before generating any placements. Position, orientation,
-  point selection and retries use episode-local seeded streams with stable
-  labels. Keep the scene version, configuration, assets and generator version
-  fixed when reproducing an episode.
-- `SCENE_RESET_MODE=new` is the default. After STOP and recorder
-  finalization, the next plan has a new seed and episode ID. This applies
-  even if the first episode used an explicit seed.
-- `SCENE_RESET_MODE=repeat` copies the previous validated initial object poses
-  and seed for each new attempt. Each plan gets a new episode ID and fresh
-  readback after PLAY. PAUSE/PLAY resumes the same episode. STOP/PLAY uses
-  the existing timeline reset and the inherited READY pose. The existing
-  live pool applies the planned rigid transforms, zeros velocities and
-  verifies readback before recording becomes available.
-- `OBSERVATION_SYNC=1` enables the existing observation synchronizer.
-  The default zero uses legacy collection. The mode is passed to Isaac
-  alongside the scene options. The control launcher reads the active
-  episode over ROS 2 through the existing workflow.
+| `SCENE_SEED` | Initial plan and subsequent STOP/PLAY |
+|---|---|
+| `random` | Draw a new unsigned 64-bit seed before each plan. Consecutive episodes have different seeds |
+| Decimal integer from 0 through 18446744073709551615 | Use this seed on launch and repeat the validated initial poses after every STOP |
+| Unset | Use the JSON `randomization.seed`. A number is fixed and `null` (the shipped default) draws a new seed per episode |
+
+An explicit `SCENE_SEED` takes precedence over the JSON default, including
+when `random` overrides a configured number. Orange spawn mode is independent.
+For example, a random seed with `center` fixes the orange position and can
+vary its yaw and the container placement. A fixed seed reproduces the
+complete initial plan on restart with compatible configuration, assets,
+geometry and generator version.
+
+Each STOP/PLAY attempt gets a new episode ID and fresh readback. PAUSE/PLAY
+resumes the same episode. The existing timeline reset restores the inherited
+READY pose and the live pool applies the planned transforms, zeros object
+velocities and verifies readback before recording becomes available.
+
+Remove `SCENE_RESET_MODE` from shell environments and launcher scripts.
+Use `SCENE_SEED=random` for the previous new-scene behaviour or a numeric
+`SCENE_SEED` to repeat an initial scene. Launch rejects the obsolete
+variable with a migration message.
+
+`OBSERVATION_SYNC=1` enables the existing observation synchronizer. The
+default zero uses legacy collection. The mode is passed to Isaac alongside
+the scene options. The control launcher reads the active episode over ROS 2
+through the existing workflow.
 
 Wait for PLAN READY before pressing PLAY. The simulator logs the scene seed,
 episode ID and selected point at planning. Start recording through the
@@ -156,8 +163,8 @@ next recording with the normal false/true toggle.
 
 ## Reproduce a recording
 
-Use the adjacent `episode.json` from a v1.3 recording. Both commands can
-add `SCENE_RESET_MODE=repeat` and/or `OBSERVATION_SYNC=1`.
+Use the adjacent `episode.json` from a v1.3 recording. Both commands support
+`OBSERVATION_SYNC=1`.
 
 ```bash
 SCENE_RESTORE_FILE=/absolute/path/to/episode.json SCENE_RESTORE_MODE=seed \
@@ -174,11 +181,13 @@ restore uses the saved seven-component body transforms directly and
 revalidates region, yaw, support, clearance and workspace bounds. Both
 modes require matching scene, configuration, local USD asset hashes and
 table-support geometry. Transform restore can accommodate a changed
-sampling algorithm if those compatibility checks pass. It creates a new
-episode ID and records the source episode ID. Only the first launch plan
-uses the restore file. Subsequent STOP boundaries use the chosen reset mode.
-Reproducibility applies to initialization. Later contacts, controller
-timing and physics trajectories may vary.
+sampling algorithm if those compatibility checks pass. The restore file is
+read for the first plan and later resets reuse that validated plan. Seed
+restores retain the recorded numeric seed. Transform restores retain the
+exact recorded poses. Every attempt has a new episode ID and keeps the
+source episode ID. Existing recordings with either historical reset-mode
+value remain usable. Reproducibility applies to initialization. Later
+contacts, controller timing and physics trajectories may vary.
 
 ## Recording provenance
 
@@ -196,8 +205,12 @@ recorder. Existing `/bfm/episode` recording events carry the same episode
 payload in MCAP. The recorder publishes the new recording identity before
 the bag process starts to refresh its transient-local sample. Finalization
 requires an episode metadata count in the bag. Join recording events by
-recording_id and episode_id. Filenames use a timestamp, `_seed_<seed>_` and a unique
-suffix. UUIDs distinguish attempts even when scenes and seeds repeat.
+recording_id and episode_id. Filenames retain
+`record_<timestamp>_seed_<seed>_<unique_suffix>`. Filenames, logs, JSON and
+MCAP store the actual numeric seed for the attempt. The metadata field
+`reset_mode` remains for compatibility. Its derived value is `new` for
+automatic seeds and `repeat` for fixed seeds or restored scenes. UUIDs
+distinguish attempts even when poses and seeds repeat.
 
 ## Lab acceptance
 
@@ -214,8 +227,9 @@ suffix. UUIDs distinguish attempts even when scenes and seeds repeat.
    approach, grip, lift, transfer and release at the container. Use those
    measurements to set workspace boxes if needed.
 4. Repeat a fixed-seed run, restore it using the seed and using the
-   transforms, then create a new scene. Compare planned and applied poses,
-   verify seed behaviour and distinct episode IDs, and check invalid corner
+   transforms, then launch with `SCENE_SEED=random`. Compare planned and
+   applied poses across STOP/PLAY, verify seeds and distinct episode IDs,
+   and check invalid corner
    diagnostics with a temporarily increased margin.
 5. Record in legacy and synchronized modes, including a late recorder and
    STOP mid-recording. Compare the JSON to the matching `/bfm/episode`

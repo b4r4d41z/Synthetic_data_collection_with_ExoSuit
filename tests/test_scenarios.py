@@ -55,16 +55,26 @@ class SelectorTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('ORANGE_SPAWN_MODE', result.stderr)
         self.assertNotIn('Starting Isaac', result.stdout)
+        self.env['ORANGE_SPAWN_MODE'] = 'five_points'
+        self.env['SCENE_RESET_MODE'] = 'repeat'
+        result = self.launch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('SCENE_RESET_MODE has been removed', result.stderr)
+        self.assertNotIn('Starting Isaac', result.stdout)
+        del self.env['SCENE_RESET_MODE']
+
         fake = self.executable('isaac-options.sh', """#!/bin/bash
-printf '%s %s %s %s\n' "$OBSERVATION_SYNC" "$ORANGE_SPAWN_MODE" "$SCENE_SEED" "$SCENE_RESET_MODE"
+printf '%s %s %s\n' "$OBSERVATION_SYNC" "$ORANGE_SPAWN_MODE" "$SCENE_SEED"
 """)
         script = self.root/'launch_bfm_isaac.sh'
         script.write_text(script.read_text().replace(str(self.root/'isaac-sim.sh'), str(fake)))
-        self.env.update(ORANGE_SPAWN_MODE='five_points', SCENE_SEED='42',
-                        SCENE_RESET_MODE='repeat', OBSERVATION_SYNC='1')
-        result = self.launch(name)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('1 five_points 42 repeat', result.stdout)
+        self.env['OBSERVATION_SYNC'] = '1'
+        for seed in ('42', 'random'):
+            with self.subTest(seed=seed):
+                self.env['SCENE_SEED'] = seed
+                result = self.launch(name)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(f'1 five_points {seed}', result.stdout)
 
     def test_unknown_paths_empty_names_and_conflicting_selectors_fail(self):
         for arg,env in (('unknown',None),('../sorting_v1',None),('',None),

@@ -314,21 +314,21 @@ class OrangeScene:
     def prepare(self):
         self._geometry()
         option = self.options
-        if self.previous is not None and option["reset"] == "repeat":
+        reuse_initial_scene = option["seed"] is not None or option["restore"] is not None
+        if self.previous is not None and reuse_initial_scene:
             result = deepcopy(self.previous)
             self._validate_pair(result["body_poses"][ORANGE_PATH], result["body_poses"][CONTAINER_PATH])
             result["episode_id"] = uuid4().hex
             result["scene_generation"]["seed_source"] = "repeat"
             return result
 
-        restore_episode, restored = (self._read_restore() if self.previous is None and option["restore"]
-                                     else (None, None))
+        restore_episode, restored = self._read_restore() if option["restore"] else (None, None)
         if restored:
             seed, mode, source = restored["seed"], restored["spawn_mode"], "restore_" + option["method"]
-        elif self.previous is None and option["seed"] is not None:
+        elif option["seed"] is not None:
             seed, mode, source = option["seed"], option["mode"], "explicit_or_configured"
         else:
-            mode = self.previous["scene_generation"]["spawn_mode"] if self.previous else option["mode"]
+            mode = option["mode"]
             seed, source = secrets.randbits(64), "automatic"
             if self.previous and seed == self.previous["scene_generation"]["seed"]:
                 seed = (seed + 1) & MAX_SEED
@@ -357,7 +357,7 @@ class OrangeScene:
         transform.SetTranslateOnly(Gf.Vec3d(*box[:3]))
         asset = self.cfg["object_assets"][0]
         metadata = dict(scene=SCENE, randomization_version=VERSION, seed=seed, seed_source=source,
-                        spawn_mode=mode, reset_mode=option["reset"], point_id=point,
+                        spawn_mode=mode, reset_mode="repeat" if reuse_initial_scene else "new", point_id=point,
                         selected_xy_m=orange[:2], orange_region_m=dict(self.orange),
                         container_region_m=dict(self.container), container_table_outer_region_m=effective,
                         ready_pose="v1_2_manipulation_orange_left:authored_READY",

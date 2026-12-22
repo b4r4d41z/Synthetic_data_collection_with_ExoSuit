@@ -46,7 +46,7 @@ def table(x0=TABLE_X):
 
 
 def clean_env(**kwargs):
-    return {**{k: v for k, v in os.environ.items() if k not in ENV_KEYS}, **kwargs}
+    return {**{k: v for k, v in os.environ.items() if k not in (*ENV_KEYS, "SCENE_RESET_MODE")}, **kwargs}
 
 
 def applied_episode(stage, episode, synchronized=False):
@@ -130,7 +130,7 @@ class GeometryTests(unittest.TestCase):
         self.settings["yaw_min"] = self.settings["yaw_max"] = 0.
         self.assertEqual(planner.randomize()["orientation_xyzw"], [0., 0., 0., 1.])
 
-    def test_rng_isolation_seed_order_and_new(self):
+    def test_fixed_seed_restart_is_independent_of_global_rng(self):
         planner = self.planner(SCENE_SEED="42")
         first = planner.randomize()
         # Perturb global RNG state without leaving the test suite in a different state.
@@ -142,24 +142,46 @@ class GeometryTests(unittest.TestCase):
             random.setstate(state)
         self.assertEqual(first["body_poses"], other["body_poses"])
         self.assertNotEqual(first["episode_id"], other["episode_id"])
-        originals = planner_module.stream
 
-        def check_seed(seed, purpose):
-            self.assertEqual(seed, 43)  # Automatic seed already exists before first draw.
-            return originals(seed, purpose)
+    def test_random_seeds_exist_before_sampling_and_change_on_stop(self):
+        for env, configured_seed in (({}, None), ({"SCENE_SEED": "random"}, 42)):
+            with self.subTest(env=env):
+                self.settings["seed"] = configured_seed
+                planner = self.planner(**env)
+                stopped = SimpleNamespace(value=True)
+                handle = SimpleNamespace(stop=Mock(), phase="playing")
+                life = runtime.CollectionLifecycle(planner, lambda: handle, lambda: stopped.value)
+                largest_seed = 2**64 - 1
+                expected = [largest_seed, 0, 9]
+                plans = []
+                stream = planner_module.stream
 
-        with patch.object(planner_module.secrets, "randbits", return_value=42), \
-             patch.object(planner_module, "stream", side_effect=check_seed):
-            second = planner.randomize()
-        self.assertEqual(second["scene_generation"]["seed"], 43)
-        self.assertNotEqual(first["body_poses"], second["body_poses"])
-        for episode in (first, second):
-            for axis, value in zip("xy", episode["position"]):
-                region = self.settings["object_spawn_region"]
-                self.assertTrue(region[axis+"_min"] <= value <= region[axis+"_max"])
+                def check_seed(seed, purpose):
+                    draw.assert_called_with(64)
+                    self.assertEqual(draw.call_count, len(plans) + 1)
+                    self.assertEqual(seed, expected[len(plans)])
+                    return stream(seed, purpose)
 
-    def test_stop_repeat_and_live_readback(self):
-        planner = self.planner(SCENE_SEED="42", SCENE_RESET_MODE="repeat")
+                # A repeated maximum draw exercises duplicate avoidance and wraparound.
+                with patch.object(planner_module.secrets, "randbits", side_effect=[largest_seed, largest_seed, 9]) as draw, \
+                     patch.object(planner_module, "stream", side_effect=check_seed):
+                    for _ in range(3):
+                        plans.append(life.prepare())
+                        stopped.value = False
+                        life.play()
+                        stopped.value = True
+                        life.stop()
+                self.assertEqual([p["scene_generation"]["seed"] for p in plans], expected)
+                self.assertEqual(len({p["episode_id"] for p in plans}), 3)
+                self.assertNotEqual(plans[0]["body_poses"], plans[1]["body_poses"])
+                for episode in plans:
+                    self.assertEqual(episode["scene_generation"]["reset_mode"], "new")
+                    for axis, value in zip("xy", episode["position"]):
+                        region = self.settings["object_spawn_region"]
+                        self.assertTrue(region[axis+"_min"] <= value <= region[axis+"_max"])
+
+    def test_fixed_seed_stop_and_live_readback(self):
+        planner = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="five_points")
         stopped = SimpleNamespace(value=True)
         handle = SimpleNamespace(stop=Mock(), phase="playing")
         life = runtime.CollectionLifecycle(planner, lambda: handle, lambda: stopped.value)
@@ -173,12 +195,31 @@ class GeometryTests(unittest.TestCase):
         life.pause()
         life.play()
         self.assertIs(planner.last_episode, first)
-        stopped.value = True
-        life.stop()
-        second = life.prepare()
+        self.assertEqual(first["scene_generation"]["reset_mode"], "repeat")
+        attempts = {first["episode_id"]}
+        for _ in range(2):
+            stopped.value = True
+            life.stop()
+            second = life.prepare()
+            self.assertEqual(first["body_poses"], second["body_poses"])
+            self.assertEqual(second["scene_generation"]["point_id"], first["scene_generation"]["point_id"])
+            self.assertEqual(second["scene_generation"]["seed"], 42)
+            self.assertNotIn("applied_body_poses", second["scene_generation"])
+            attempts.add(second["episode_id"])
+            stopped.value = False
+            life.play()
+        self.assertEqual(len(attempts), 3)
+        life.close()
+
+    def test_numeric_json_seed_remains_fixed_with_center_mode(self):
+        self.settings["seed"] = 0
+        planner = self.planner(ORANGE_SPAWN_MODE="center")
+        with patch.object(planner_module.secrets, "randbits") as draw:
+            first, second = planner.randomize(), planner.randomize()
+        draw.assert_not_called()
         self.assertEqual(first["body_poses"], second["body_poses"])
-        self.assertEqual(second["scene_generation"]["seed"], 42)
-        self.assertNotIn("applied_body_poses", second["scene_generation"])
+        self.assertEqual(second["scene_generation"]["seed"], 0)
+        self.assertEqual(second["scene_generation"]["spawn_mode"], "center")
         self.assertNotEqual(first["episode_id"], second["episode_id"])
 
     def test_restore_both_methods_and_reject_incompatible_or_outside(self):
@@ -188,23 +229,39 @@ class GeometryTests(unittest.TestCase):
 
             def restore(method, episode):
                 file.write_text(json.dumps({"bfm": {"episode": episode}}))
-                return self.planner(SCENE_RESTORE_FILE=str(file), SCENE_RESTORE_MODE=method).randomize()
+                return self.planner(SCENE_RESTORE_FILE=str(file), SCENE_RESTORE_MODE=method)
 
-            for method in ("seed", "transforms"):
-                new = restore(method, original)
-                self.assertEqual(original["body_poses"], new["body_poses"])
-                self.assertNotEqual(original["episode_id"], new["episode_id"])
+            original["scene_generation"]["reset_mode"] = "new"  # Old recording metadata.
+            adjusted = deepcopy(original)
+            # A valid recorded pose deliberately different from the seed's sampled pose.
+            adjusted["body_poses"][C][1] = 4.05
+            for method, recorded in (("seed", original), ("transforms", adjusted)):
+                planner = restore(method, recorded)
+                first = planner.randomize()
+                file.write_text("{}")  # Subsequent resets reuse the validated plan.
+                with patch.object(planner.orange_scene, "_sample", side_effect=AssertionError("resampled")):
+                    second = planner.randomize()
+                for episode in (first, second):
+                    self.assertEqual(episode["body_poses"], recorded["body_poses"])
+                    self.assertEqual(episode["scene_generation"]["seed"], 42)
+                    self.assertEqual(episode["scene_generation"]["point_id"], recorded["scene_generation"]["point_id"])
+                    self.assertEqual(episode["scene_generation"]["reset_mode"], "repeat")
+                    self.assertEqual(episode["scene_generation"]["restored_from_episode"], original["episode_id"])
+                self.assertEqual(len({first["episode_id"], second["episode_id"], original["episode_id"]}), 3)
             moved = deepcopy(original)
             moved["body_poses"][O][0] -= .1
             with self.assertRaisesRegex(ValueError, "point"):
-                restore("transforms", moved)
+                restore("transforms", moved).randomize()
             moved = deepcopy(original)
             moved["scene_generation"]["scene"] = "other"
             with self.assertRaisesRegex(ValueError, "assets differ"):
-                restore("seed", moved)
+                restore("seed", moved).randomize()
 
     def test_rejection_diagnostics_bounded_and_previous_plan_unchanged(self):
-        planner = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="five_points")
+        planner = self.planner(SCENE_SEED="random", ORANGE_SPAWN_MODE="five_points")
+        draws = patch.object(planner_module.secrets, "randbits", return_value=42)
+        draws.start()
+        self.addCleanup(draws.stop)
         self.settings["max_attempts"] = 4
         first = planner.randomize()
         before = self.stage.ExportToString()
@@ -258,7 +315,7 @@ class GeometryTests(unittest.TestCase):
             planner.orange_scene._effective_box_region((low, high))
         # Verify center is not the origin for a feasible small nonzero yaw.
         self.settings["container_yaw_min"] = self.settings["container_yaw_max"] = .015
-        rotated = planner.randomize()
+        rotated = self.planner(SCENE_SEED="42").randomize()
         self.assertNotEqual(rotated["body_poses"][C][3:], [0., 0., 0., 1.])
 
     def test_full_support_rejects_hole_between_probes(self):
@@ -270,15 +327,40 @@ class GeometryTests(unittest.TestCase):
 
 class LaunchOptionsTests(unittest.TestCase):
     def test_invalid_inputs(self):
-        for env, error in (({"ORANGE_SPAWN_MODE":"corners"}, "SPAWN_MODE"),
-                           ({"SCENE_SEED":"-1"}, "SCENE_SEED"),
-                           ({"SCENE_SEED":str(2**64)}, "SCENE_SEED"),
-                           ({"SCENE_RESET_MODE":"old"}, "RESET_MODE"),
-                           ({"SCENE_RESTORE_MODE":"transforms"}, "RESTORE_FILE")):
+        for value in ("-1", "42.0", "auto", "Random", "", " 42", "+42", str(2**64)):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "SCENE_SEED.*random.*64-bit"):
+                launch_options(SCENE, env={"SCENE_SEED": value})
+        for env, error in (({"ORANGE_SPAWN_MODE": "corners"}, "SPAWN_MODE"),
+                           ({"SCENE_RESTORE_MODE": "transforms"}, "RESTORE_FILE")):
             with self.subTest(env=env), self.assertRaisesRegex(ValueError, error):
                 launch_options(SCENE, env=env)
-        self.assertEqual(launch_options(SCENE, env={"OBSERVATION_SYNC":"1", "SCENE_SEED":"42"})["seed"], 42)
+        for obsolete in ("new", "repeat", ""):
+            with self.subTest(obsolete=obsolete), self.assertRaisesRegex(
+                    ValueError, "SCENE_RESET_MODE has been removed.*SCENE_SEED=random"):
+                launch_options(SCENE, env={"SCENE_RESET_MODE": obsolete})
+
+    def test_seed_precedence_and_unsigned_boundaries(self):
+        cases = (
+            ({}, {}, None),
+            ({"seed": None}, {}, None),
+            ({"seed": 17}, {}, 17),
+            ({"seed": 17}, {"SCENE_SEED": "random"}, None),
+            ({"seed": 17}, {"SCENE_SEED": "0"}, 0),
+            ({}, {"SCENE_SEED": "0"*25 + "42", "OBSERVATION_SYNC": "1"}, 42),
+            ({}, {"SCENE_SEED": str(2**64-1)}, 2**64-1),
+        )
+        for defaults, env, expected in cases:
+            with self.subTest(defaults=defaults, env=env):
+                self.assertEqual(launch_options(SCENE, defaults, env)["seed"], expected)
         self.assertEqual(launch_options(OLD["name"], env={}), {})
+
+    def test_restore_rejects_seed_and_spawn_overrides(self):
+        with TemporaryDirectory() as directory:
+            file = Path(directory)/"episode.json"
+            file.write_text("{}")
+            for override in ({"SCENE_SEED": "random"}, {"SCENE_SEED": "42"}, {"ORANGE_SPAWN_MODE": "center"}):
+                with self.subTest(override=override), self.assertRaisesRegex(ValueError, "Remove their launch overrides"):
+                    launch_options(SCENE, env={"SCENE_RESTORE_FILE": str(file), **override})
 
 
 class RecordingTests(unittest.TestCase):
@@ -293,7 +375,7 @@ class RecordingTests(unittest.TestCase):
         self.modules["dynamic_biped.msg"].ObservationSnapshot = SimpleNamespace
         stage = Usd.Stage.Open(str(SPEC["stage"]))
         cfg = runtime.load_configuration(SPEC["config"], ROOT)
-        with patch.dict(os.environ, clean_env(SCENE_SEED="42", SCENE_RESET_MODE="repeat"), clear=True), \
+        with patch.dict(os.environ, clean_env(SCENE_SEED="42"), clear=True), \
              patch.object(planner_module.subprocess, "check_output", return_value="fixture-commit"):
             planner = runtime.SceneRandomizer(stage, cfg, ROOT)
             planner.orange_scene = planner_module.OrangeScene(planner)
