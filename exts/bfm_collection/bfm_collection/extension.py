@@ -288,6 +288,13 @@ class CollectionExtension(omni.ext.IExt):
         if mode == "1":
             from isaac_eff_control.observation_sync import contract
             episode["observation_sync"] = contract()
+        if "scene_generation" in episode:
+            generation = episode["scene_generation"]
+            generation["observation_mode"] = "source_synchronized" if mode == "1" else "legacy"
+            print(f"[BFM SCENE] episode={episode['episode_id']} seed={generation['seed']} "
+                  f"spawn={generation['spawn_mode']} reset={generation['reset_mode']} "
+                  f"point={generation['point_id']} container_table_outer_region="
+                  f"{generation['container_table_outer_region_m']}", flush=True)
         episode["scene_configuration"] = scene_configuration(self.config_path)
         episode["state_parameters"] = dict(self.parameters, object_prim_path=episode["object_prim_path"])
         self.episode_channel.publish("prepared", episode)

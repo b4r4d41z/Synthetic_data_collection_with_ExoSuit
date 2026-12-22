@@ -563,6 +563,18 @@ class SimRecorder(Node):
             if self._episode_status is None or self._episode_status["phase"] != "playing":
                 raise ValueError("BFM recording requires a prepared episode and live PhysX measurements")
             episode = json.loads(json.dumps(self._episode_status["episode"], allow_nan=False))
+            from .scene_options import SCENE, VERSION, valid_seed
+            if (configuration or {}).get("scenario") == SCENE or episode.get("scenario") == "orange_left_v2":
+                generation = episode.get("scene_generation") or {}
+                verified = generation.get("applied_body_poses") or {}
+                planned = episode.get("body_poses") or {}
+                roles = {episode["object_prim_path"], episode["container_prim_path"]}
+                expected_mode = "source_synchronized" if "observation_sync" in episode else "legacy"
+                if (generation.get("scene") != SCENE or not valid_seed(generation.get("seed"))
+                        or generation.get("randomization_version") != VERSION
+                        or set(verified) != roles or set(planned) != roles
+                        or generation.get("observation_mode") != expected_mode):
+                    raise ValueError("Missing verified initial scene metadata for the playing episode")
             bfm["episode"] = episode
             bfm["task_state"]["object_prim_path"] = episode["object_prim_path"]
         return {
@@ -618,8 +630,10 @@ class SimRecorder(Node):
                 metadata['clock_domains'] = dict(CLOCK_DOMAINS, synchronization='atomic ObservationSnapshot v1')
             metadata['recording']['topics'] = list(self.topics)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+            generation = episode.get("scene_generation")
+            seed_suffix = f"_seed_{generation['seed']}" if generation else ""
             while True:
-                self._episode_path = self.output_root / f"record_{stamp}_{uuid4().hex[:8]}"
+                self._episode_path = self.output_root / f"record_{stamp}{seed_suffix}_{uuid4().hex[:8]}"
                 try:
                     self._episode_path.mkdir()
                     break
@@ -659,6 +673,11 @@ class SimRecorder(Node):
             ) + "\n"
             with (self._episode_path / "episode.json").open("x", encoding="utf-8") as output:
                 output.write(serialized_metadata)
+            if generation:
+                # Replace the durable sample from the previous attempt before
+                # the new bag can discover this publisher.
+                self._recording_metadata = metadata
+                self._publish_recording_event('recording_prepared')
             command = [
                 "ros2", "bag", "record", "--output", str(self._bag_path),
                 "--storage", "mcap", "--node-name", self._bag_node_name,
@@ -697,13 +716,19 @@ class SimRecorder(Node):
         try:
             if not (self._bag_path/'metadata.yaml').stat().st_size:
                 return False
-            if (self._recording_metadata or {}).get('time', {}).get('synchronization_source') == '/bfm/observation':
+            from .observation_sync import TOPIC, DIAGNOSTICS
+            metadata = self._recording_metadata or {}
+            sync = metadata.get('time', {}).get('synchronization_source') == TOPIC
+            episode = metadata.get('bfm', {}).get('episode') or {}
+            generation = episode.get('scene_generation')
+            if sync or generation:
                 import yaml
-                from .observation_sync import TOPIC, DIAGNOSTICS
                 info = yaml.safe_load((self._bag_path/'metadata.yaml').read_text())
                 counts = {t['topic_metadata']['name']: t['message_count']
                           for t in info['rosbag2_bagfile_information']['topics_with_message_count']}
-                if counts.get(TOPIC, 0) < 2 or not counts.get(DIAGNOSTICS):
+                if generation and not counts.get(EPISODE_TOPIC):
+                    return False
+                if sync and (counts.get(TOPIC, 0) < 2 or not counts.get(DIAGNOSTICS)):
                     return False
             files = list(self._bag_path.glob('*.mcap'))
             if not files:
@@ -796,7 +821,7 @@ class SimRecorder(Node):
         self._process = None
         if not self._bag_finalized():
             self._stop_failed = True
-            self._outcome_requires_review('Missing finalized MCAP/footer, metadata.yaml or required observation counts')
+            self._outcome_requires_review('Missing finalized MCAP/footer, metadata.yaml or required episode/observation counts')
         result = self._write_outcome()
         self._report_saved(result)
         return result

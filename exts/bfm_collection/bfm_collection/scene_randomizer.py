@@ -20,8 +20,8 @@ def load_configuration(path, repository):
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     scenario = data.get("randomization", {}).get("scenario")
     ambidextrous = scenario == "ambidextrous_v4"
-    orange_left = scenario == "orange_left_v1"
-    v3 = scenario in ("things_v3", "ambidextrous_v4", "orange_left_v1")
+    orange_left = scenario in ("orange_left_v1", "orange_left_v2")
+    v3 = scenario in ("things_v3", "ambidextrous_v4", "orange_left_v1", "orange_left_v2")
     object_path = ("/World/Task/Things/orange2" if orange_left else
                    "/World/Task/Things/lemon1" if ambidextrous else
                    "/World/Task/Things/apple_02" if v3 else OBJECT_PATH)
@@ -59,7 +59,8 @@ def load_configuration(path, repository):
         resolved = (root / asset).resolve()
         if not resolved.is_relative_to(root) or not resolved.is_file():
             raise ValueError(f"Missing or out-of-repository fruit: {asset}")
-    for key in ("object_spawn_region", "container_offset_region"):
+    container_region = "container_spawn_region" if scenario == "orange_left_v2" else "container_offset_region"
+    for key in ("object_spawn_region", container_region):
         region = config[key]
         values = [region[k] for k in ("x_min", "x_max", "y_min", "y_max")]
         if (not all(isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -78,6 +79,9 @@ def load_configuration(path, repository):
         raise ValueError("max_attempts must be a positive integer")
     if config["seed"] is not None and type(config["seed"]) is not int:
         raise ValueError("seed must be an integer or null")
+    if scenario == "orange_left_v2":
+        from .orange_scene import validate_configuration
+        validate_configuration(config)
     return data
 
 
@@ -198,7 +202,7 @@ class SceneRandomizer:
                 Usd.TimeCode.Default()) != Gf.Matrix4d(1):
             raise ValueError("Sorting /World must have an identity world transform")
         self.rng = random.Random(self.config["seed"])
-        self.v3 = self.config.get("scenario") in ("things_v3", "ambidextrous_v4", "orange_left_v1")
+        self.v3 = self.config.get("scenario") in ("things_v3", "ambidextrous_v4", "orange_left_v1", "orange_left_v2")
         self.assets = {a: asset_geometry(self.repository / a, allow_child_body=self.v3)
                        for a in self.config["pool_assets"]}
         from pxr import UsdPhysics
@@ -267,6 +271,13 @@ class SceneRandomizer:
 
     def randomize(self):
         # Rejected placement preserves the previous plan; never author USD here.
+        if self.config.get("scenario") == "orange_left_v2":
+            from .orange_scene import OrangeScene
+            if not hasattr(self, "orange_scene"):
+                self.orange_scene = OrangeScene(self)
+            episode = self.orange_scene.prepare()
+            self.last_episode = episode
+            return episode
         return self._randomize()
 
     def _randomize(self):

@@ -49,7 +49,7 @@ class PhysicsObjectPool:
         self.targets = {path: list(pose) for path, pose in episode['body_poses'].items()}
         expected = {episode['object_prim_path'], episode['container_prim_path'],
                     *episode['parking_positions']}
-        orange_left = episode.get('scenario') == 'orange_left_v1'
+        orange_left = episode.get('scenario') in ('orange_left_v1', 'orange_left_v2')
         count = 2 if orange_left else 6 if episode.get('scenario') == 'things_v3' else 5
         if orange_left and (episode['object_prim_path'] != '/World/Task/Things/orange2'
                             or episode['container_prim_path'] != '/World/container_b04'
@@ -147,7 +147,7 @@ class PhysicsObjectPool:
             bodies[path] = body
         self.simulation_view, self.bodies, self.buffers = simulation_view, bodies, buffers
         self.log('[BFM PHYSX] things pool resolved: 1/1; container resolved: 1'
-                 if self.episode.get('scenario') == 'orange_left_v1' else
+                 if self.episode.get('scenario') in ('orange_left_v1', 'orange_left_v2') else
                  '[BFM PHYSX] things pool resolved: 4/4; container resolved: 1'
                  if self.episode.get('scenario') == 'ambidextrous_v4' else
                  '[BFM PHYSX] things pool resolved: 5/5; container resolved: 1'
@@ -176,6 +176,7 @@ class PhysicsObjectPool:
         """Read immediately after setters, before another integration step."""
         if not self.applied:
             raise RuntimeError('Apply episode before verifying it')
+        measured = {}
         for path, target in self.targets.items():
             body = self.bodies[path]
             pose = host_row(body.get_transforms(), 7, f'reset pose {path}')
@@ -189,6 +190,9 @@ class PhysicsObjectPool:
                     or not orientation_ok or max(abs(v) for v in velocity) > 1e-5):
                 raise ValueError(f'Live reset verification failed: {path}; desired_pose={target}, '
                                  f'measured_pose={pose}, desired_velocity={[0.]*6}, measured_velocity={velocity}')
+            measured[path] = pose
+        if self.episode.get('scenario') == 'orange_left_v2':
+            self.episode['scene_generation']['applied_body_poses'] = measured
         self.verified = True
         self.log('[BFM PHYSX] reset verified')
 

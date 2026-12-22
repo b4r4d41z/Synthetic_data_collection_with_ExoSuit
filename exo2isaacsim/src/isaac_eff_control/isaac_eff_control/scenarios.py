@@ -8,6 +8,7 @@ SCENARIOS = {
     'v1_manipulation_ambidextrous': ('stage_manipulation.usda', 'sorting_scene.json'),
     'v1_manipulation_orange_left': ('stage_manipulation.usda', 'sorting_scene.json'),
     'v1_2_manipulation_orange_left': ('stage_manipulation.usda', 'sorting_scene.json'),
+    'v1_3_manipulation_orange_left': ('stage_manipulation.usda', 'sorting_scene.json'),
     'sorting_experimental': ('stage_sorting_v3.usda', 'sorting_scene_v3.json'),
 }
 DEFAULT = 'sorting_experimental'
@@ -41,6 +42,8 @@ def scenario(name, repository=None):
             for dependency in (name+'/things_pool.usda', 'v1_manipulation_one_side_right/stage_sorting_v1.usd'):
                 if not (Path(repository)/'models/stages'/dependency).is_file():
                     raise ValueError(f'Missing scene dependency: {dependency}')
+        if name == 'v1_3_manipulation_orange_left':
+            scenario('v1_2_manipulation_orange_left', repository)
         if name == 'sorting_experimental':
             dependencies = ('sorting_experimental/stage_sorting_v2.usda',
                             'v1_manipulation_one_side_right/stage_sorting_v1.usd', 'v1_manipulation_one_side_right/fruit_pool.usda')
@@ -66,7 +69,12 @@ def scenario_for_stage(path, repository):
 
 if __name__ == '__main__':
     try:
+        from scene_options import launch_options
         selected = scenario(sys.argv[1], sys.argv[2])
-        print(selected['stage']); print(selected['config'])
+        options = launch_options(selected['name'], json.loads(selected['config'].read_text())['randomization'])
+        print(selected['stage'])
+        print(selected['config'])
+        if options.get('restore'):
+            print(options['restore'])
     except (ValueError, IndexError) as error:
         raise SystemExit(str(error))

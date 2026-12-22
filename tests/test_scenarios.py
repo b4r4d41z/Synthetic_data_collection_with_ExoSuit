@@ -48,6 +48,24 @@ class SelectorTests(unittest.TestCase):
                 self.assertNotIn('--play',result.stdout)
         self.assertIn('[BFM] Scenario: '+DEFAULT,self.launch().stdout)
 
+    def test_v13_randomization_options_fail_before_launch_or_reach_isaac(self):
+        name = 'v1_3_manipulation_orange_left'
+        self.env['ORANGE_SPAWN_MODE'] = 'bad'
+        result = self.launch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('ORANGE_SPAWN_MODE', result.stderr)
+        self.assertNotIn('Starting Isaac', result.stdout)
+        fake = self.executable('isaac-options.sh', """#!/bin/bash
+printf '%s %s %s %s\n' "$OBSERVATION_SYNC" "$ORANGE_SPAWN_MODE" "$SCENE_SEED" "$SCENE_RESET_MODE"
+""")
+        script = self.root/'launch_bfm_isaac.sh'
+        script.write_text(script.read_text().replace(str(self.root/'isaac-sim.sh'), str(fake)))
+        self.env.update(ORANGE_SPAWN_MODE='five_points', SCENE_SEED='42',
+                        SCENE_RESET_MODE='repeat', OBSERVATION_SYNC='1')
+        result = self.launch(name)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('1 five_points 42 repeat', result.stdout)
+
     def test_unknown_paths_empty_names_and_conflicting_selectors_fail(self):
         for arg,env in (('unknown',None),('../sorting_v1',None),('',None),
                         ('v1_manipulation_one_side_right','sorting_experimental')):
@@ -110,6 +128,11 @@ class RecorderScenarioTests(unittest.TestCase):
             episode=dict(episode_id='test-'+name,object_prim_path=state['object_prim_path'],
                          container_prim_path=state['container_prim_path'],state_parameters=state,
                          scene_configuration=scene_configuration(entry['config']))
+            if name == 'v1_3_manipulation_orange_left':
+                pose = [0., 0., 0., 0., 0., 0., 1.]
+                episode['body_poses'] = {episode[k]: pose for k in ('object_prim_path', 'container_prim_path')}
+                episode['scene_generation'] = dict(scene=name, seed=42, randomization_version=1,
+                    observation_mode='legacy', applied_body_poses=episode['body_poses'])
             # Sender and receiver may use different source/install file paths.
             episode['scene_configuration']['file']='/another/process/config.json'
             node._episode_status=dict(phase='playing',episode=episode)
@@ -145,7 +168,7 @@ class CompositionTests(unittest.TestCase):
             body=stage.GetPrimAtPath('/World/s40_sharpa_two_cameras')
             # The stable layer intentionally keeps its original unsaved variant;
             # select PhysX only in the test session for topology comparison.
-            if name in ('sorting_experimental', 'v1_2_manipulation_orange_left'):
+            if name in ('sorting_experimental', 'v1_2_manipulation_orange_left', 'v1_3_manipulation_orange_left'):
                 self.assertEqual(body.GetVariantSet('Physics').GetVariantSelection(),'physx')
             else:
                 self.assertEqual(body.GetVariantSet('Physics').GetVariantSelection(),'')
@@ -156,6 +179,10 @@ class CompositionTests(unittest.TestCase):
             self.assertEqual(sum(p.IsA(UsdPhysics.Joint) for p in prims),81)
             self.assertEqual(sum(p.HasAPI(UsdPhysics.CollisionAPI) and
                                  UsdPhysics.CollisionAPI(p).GetCollisionEnabledAttr().Get() for p in prims),127)
+            if name == 'v1_3_manipulation_orange_left':
+                self.assertEqual(stage.GetRootLayer().subLayerPaths,
+                                 ['../v1_2_manipulation_orange_left/stage_manipulation.usda'])
+                continue
             self.assertEqual(stage.GetRootLayer().subLayerPaths,
                              (['fruit_pool.usda'] if name=='v1_manipulation_one_side_right' else
                               ['things_pool.usda','../v1_manipulation_one_side_right/stage_sorting_v1.usd']

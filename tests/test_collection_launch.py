@@ -21,7 +21,8 @@ class LaunchTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for name in ('launch_bfm_isaac.sh', 'start_isaac_control.sh', 'start_bfm_policy_control.sh', 'tools/collection', 'models/stages', 'exo2isaacsim/src/isaac_eff_control/isaac_eff_control/scenarios.py'):
+        for name in ('launch_bfm_isaac.sh', 'start_isaac_control.sh', 'start_bfm_policy_control.sh', 'tools/collection', 'models/stages', 'exo2isaacsim/src/isaac_eff_control/isaac_eff_control/scenarios.py',
+                     'exo2isaacsim/src/isaac_eff_control/isaac_eff_control/scene_options.py'):
             source, target = ROOT/name, self.root/name
             target.parent.mkdir(parents=True, exist_ok=True)
             if source.is_dir(): shutil.copytree(source, target)

@@ -15,6 +15,9 @@ mapfile -t SELECTED <<< "$SELECTION"
 source "$PROJECT_DIR/tools/collection/environment.bash"
 # environment.bash clears BFM_*; set this only after its fixed ROS setup.
 export BFM_SCENE_CONFIG="${SELECTED[1]}"
+if [[ -v 'SELECTED[2]' ]]; then
+    export SCENE_RESTORE_FILE="${SELECTED[2]}"
+fi
 printf '[BFM] Scenario: %s\n[BFM] Scene: %s\n[BFM] Configuration: %s\n[BFM] Starting Isaac Sim...\n' \
     "$SCENARIO" "${SELECTED[0]}" "$BFM_SCENE_CONFIG"
 # Isaac's startup script opens the stage without starting the timeline.

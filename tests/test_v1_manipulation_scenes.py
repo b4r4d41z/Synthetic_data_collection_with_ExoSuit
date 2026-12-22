@@ -46,7 +46,8 @@ class PreservationTests(unittest.TestCase):
         stages = ROOT/'models/stages'
         self.assertEqual({p.name for p in stages.iterdir() if p.is_dir()},
                          {'sorting_experimental', STABLE.name, AMBI.name,
-                          'v1_manipulation_orange_left', 'v1_2_manipulation_orange_left'})
+                          'v1_manipulation_orange_left', 'v1_2_manipulation_orange_left',
+                          'v1_3_manipulation_orange_left'})
         self.assertFalse((stages/'sorting_v1').exists())
         self.assertFalse((stages/'sorting_v1').is_symlink())
         self.assertFalse(any(p.is_symlink() for p in stages.rglob('*')))
