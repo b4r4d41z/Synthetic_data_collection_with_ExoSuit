@@ -64,12 +64,22 @@ class StartupSamples:
         self.samples, self.errors = {}, {}
         self.clock_first = self.clock_last = None
         self.rollback = False
+        self.last_observation = None
 
     def observe(self, topic, msg):
         kind = self.kinds[topic]
         now, stamp = self.clock(), None
         try:
-            if kind == 'clock':
+            if kind == 'diagnostics':
+                import json
+                stats = json.loads(msg.data)
+                if (stats.get('episode_id'), stats.get('simulation_session_id')) != self.expected:
+                    raise ValueError('foreign observation diagnostics')
+            elif kind == 'observation':
+                from .observation_sync import validate_snapshot
+                self.last_observation = validate_snapshot(msg, *self.expected, self.last_observation)
+                stamp = self.last_observation[2]
+            elif kind == 'clock':
                 stamp = stamp_ns(msg.clock)
                 if self.clock_last is not None and stamp < self.clock_last:
                     self.rollback = True
@@ -106,7 +116,7 @@ class StartupSamples:
                 missing.append(topic+': '+self.errors[topic])
             elif sample is None or not 0 <= now-sample[0] <= self.max_age:
                 missing.append(topic+': no fresh post-discovery data')
-            elif kind in ('clock','camera','state','joints') and not sample[2]:
+            elif kind in ('clock','camera','state','joints','observation') and not sample[2]:
                 missing.append(topic+': simulation stamp not advancing')
             elif kind == 'camera' and (self.clock_first is None or
                     not self.clock_first <= sample[1] <= self.clock_last+1):

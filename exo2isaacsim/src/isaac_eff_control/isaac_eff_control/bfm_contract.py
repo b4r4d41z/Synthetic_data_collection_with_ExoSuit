@@ -16,6 +16,16 @@ HAND_CONTROL_HZ = 50.0
 PHYSICS_HZ = 60.0
 POLICY_HZ = 15.0
 POLICY_DT = 1.0 / POLICY_HZ
+STATE_FIELD_SIZES = {
+    "left_eef_position": 3, "right_eef_position": 3,
+    "left_arm_position": 7, "right_arm_position": 7,
+    "left_arm_velocity": 7, "right_arm_velocity": 7,
+    "object_position": 3, "object_velocity": 3,
+    "goal_center": 3, "goal_half_extents": 3, "goal_orientation": 4,
+    "goal_linear_velocity": 3, "goal_angular_velocity": 3,
+}
+
+
 LEFT_ARM_JOINTS = (
     "zarm_l1_joint", "zarm_l2_joint", "zarm_l3_joint", "zarm_l4_joint",
     "zarm_l5_joint", "zarm_l6_joint", "zarm_l7_joint",

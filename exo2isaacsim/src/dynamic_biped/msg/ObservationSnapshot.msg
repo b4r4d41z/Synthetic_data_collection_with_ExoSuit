@@ -1,0 +1,19 @@
+# Atomic observation. Camera arrays ordered head, left_wrist, right_wrist.
+uint32 contract_version
+string simulation_session_id
+string episode_id
+uint64 step_id
+uint64 physics_step_id
+uint64 simulation_timestamp_ns
+uint64 monotonic_simulation_ns
+uint64 completed_simulation_ns
+uint64 completed_unix_ns
+bool valid
+sensor_msgs/JointState joints
+dynamic_biped/BfmState task
+sensor_msgs/Image[3] images
+string[3] render_products
+int64[3] reference_numerators
+uint64[3] reference_denominators
+uint64[3] camera_capture_latency_ns
+uint64 observation_assembly_latency_ns

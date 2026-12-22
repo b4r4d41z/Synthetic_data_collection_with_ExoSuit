@@ -12,19 +12,9 @@ from rclpy.qos import HistoryPolicy, QoSProfile, ReliabilityPolicy
 from dynamic_biped.msg import BfmState
 
 from .bfm_contract import (
-    LEFT_ARM_JOINTS, RIGHT_ARM_JOINTS, STATE_ENV, STATE_TOPIC, collection_enabled, scene_config_default,
+    LEFT_ARM_JOINTS, RIGHT_ARM_JOINTS, STATE_FIELD_SIZES, STATE_ENV, STATE_TOPIC, collection_enabled, scene_config_default,
     state_defaults, validate_state_parameters,
 )
-
-
-STATE_FIELD_SIZES = {
-    "left_eef_position": 3, "right_eef_position": 3,
-    "left_arm_position": 7, "right_arm_position": 7,
-    "left_arm_velocity": 7, "right_arm_velocity": 7,
-    "object_position": 3, "object_velocity": 3,
-    "goal_center": 3, "goal_half_extents": 3, "goal_orientation": 4,
-    "goal_linear_velocity": 3, "goal_angular_velocity": 3,
-}
 
 
 class IsaacTaskSampler:
@@ -205,6 +195,7 @@ class IsaacTaskSampler:
                                    self.articulation_view.max_dofs, "joint positions")
         arm_velocities = tensor_row(self.articulation_view.get_dof_velocities(),
                                     self.articulation_view.max_dofs, "joint velocities")
+        self.joints = (list(self.articulation_view.shared_metatype.dof_names), arm_positions, arm_velocities)
         obj_origin, _, obj_velocity, _, obj_com_offset = body_state("object_prim_path")
         obj = obj_origin + obj_com_offset
         goal, goal_velocity, goal_omega, container_rotation = point_state(
@@ -276,19 +267,7 @@ class BfmTaskStatePublisher(Node):
         self.reset()
         return super().destroy_node()
 
-    def publish_at(self, simulation_seconds, simulation_view=None, body_views=None):
-        if not self.enabled or simulation_seconds == self.last_time:
-            return
-        if not math.isfinite(simulation_seconds) or simulation_seconds < 0:
-            raise ValueError("Isaac simulation time must be finite and nonnegative")
-        if self.last_time is not None and simulation_seconds < self.last_time:
-            self.reset()
-        if self.sampler is None:
-            self.sampler = self.factory(self.stage, self.config)
-        if simulation_view is not None:
-            self.sampler.simulation_view = simulation_view
-        if body_views is not None:
-            self.sampler.body_views = body_views
+    def measured_message(self, simulation_seconds):
         values = self.sampler.read()
         if (not isinstance(values, dict) or set(values) != set(STATE_FIELD_SIZES)
                 or any(len(values[key]) != size or not all(math.isfinite(x) for x in values[key])
@@ -306,6 +285,22 @@ class BfmTaskStatePublisher(Node):
         message.header.frame_id = self.config["state_frame"]
         for field, value in values.items():
             setattr(message, field, list(value))
+        return message
+
+    def publish_at(self, simulation_seconds, simulation_view=None, body_views=None):
+        if not self.enabled or simulation_seconds == self.last_time:
+            return
+        if not math.isfinite(simulation_seconds) or simulation_seconds < 0:
+            raise ValueError("Isaac simulation time must be finite and nonnegative")
+        if self.last_time is not None and simulation_seconds < self.last_time:
+            self.reset()
+        if self.sampler is None:
+            self.sampler = self.factory(self.stage, self.config)
+        if simulation_view is not None:
+            self.sampler.simulation_view = simulation_view
+        if body_views is not None:
+            self.sampler.body_views = body_views
+        message = self.measured_message(simulation_seconds)
         self.publisher.publish(message)
         if self.success_detector is not None:
             import json
@@ -366,6 +361,7 @@ def start_task_state_publisher(*, episode=None, **parameters):
     timeline = omni.timeline.get_timeline_interface()
 
     class Handle:
+        observations = None
         subscription = None
         timeline_subscription = None
         simulation_view = None
@@ -379,6 +375,8 @@ def start_task_state_publisher(*, episode=None, **parameters):
             if self.stopped:
                 return
             self.stopped = True
+            if self.observations:
+                self.observations.close()
             self.phase = "stopped"
             self.subscription = None
             self.timeline_subscription = None
@@ -411,6 +409,9 @@ def start_task_state_publisher(*, episode=None, **parameters):
             handle.wait_reason = reason
 
     def timeline_event(event):
+        if handle.observations and event.type in (int(omni.timeline.TimelineEventType.PAUSE),
+                                                  int(omni.timeline.TimelineEventType.STOP)):
+            handle.observations.sync.flush("timeline boundary")
         if not handle.stopped and event.type == int(omni.timeline.TimelineEventType.STOP):
             handle.simulation_view = None
             handle.reported_ready = False
@@ -479,6 +480,11 @@ def start_task_state_publisher(*, episode=None, **parameters):
                         return
                 node.publish_at(now, simulation_view=view,
                                 body_views=object_pool.bodies if object_pool is not None else None)
+                if episode and episode.get("observation_sync"):
+                    if handle.observations is None:
+                        from .isaac_observation import IsaacObservation
+                        handle.observations = IsaacObservation(node, timeline, episode["episode_id"])
+                    handle.observations.poll()
                 handle.phase = "playing"
                 handle.wait_reason = None
                 if not handle.reported_ready:

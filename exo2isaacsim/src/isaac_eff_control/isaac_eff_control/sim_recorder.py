@@ -127,6 +127,7 @@ class SimRecorder(Node):
 
         self.output_root = Path(output_root).expanduser().resolve()
         self.output_root.mkdir(parents=True, exist_ok=True)
+        self._sync_subscriptions = []
         self._episode_status = None
         self._recorder_id = uuid4().hex
         self._recording_enabled = False
@@ -228,6 +229,8 @@ class SimRecorder(Node):
         client, future = self._bag_client, self._bag_future
         self._bag_client = self._bag_future = None
         try:
+            while self._sync_subscriptions:
+                self.destroy_subscription(self._sync_subscriptions.pop())
             if future is not None:
                 future.cancel()
             if client is not None:
@@ -284,6 +287,12 @@ class SimRecorder(Node):
             self._startup_error('Simulation clock moved backwards during recording')
             return
         if self._ready_complete:
+            if self._sync_subscriptions:
+                from .observation_sync import TOPIC
+                missing = [m for m in self._readiness.missing() if m.startswith(TOPIC)]
+                if missing:
+                    self._startup_error(missing[0])
+                    return
             self._send_readiness('ready')
             return
         self._send_readiness('starting')
@@ -589,6 +598,25 @@ class SimRecorder(Node):
         self.recording_status('STARTING')
         try:
             metadata = self.episode_metadata()
+            from .observation_sync import TOPIC, DIAGNOSTICS, contract
+            self.topics = [t for t in self.topics if t not in (TOPIC, DIAGNOSTICS)]
+            episode = metadata['bfm'].get('episode') or {}
+            sync = episode.get('observation_sync')
+            if 'observation_sync' in episode:
+                if (not isinstance(sync, dict) or not sync.get('simulation_session_id')
+                        or sync != dict(contract(), simulation_session_id=sync['simulation_session_id'])):
+                    raise ValueError('unsupported observation contract')
+                from dynamic_biped.msg import ObservationSnapshot
+                self.topics.extend([TOPIC, DIAGNOSTICS])
+                self._sync_subscriptions.append(self.create_subscription(
+                    ObservationSnapshot, TOPIC, lambda msg: self._observe_startup(TOPIC, msg),
+                    QoSProfile(depth=2, history=HistoryPolicy.KEEP_LAST,
+                               reliability=ReliabilityPolicy.BEST_EFFORT)))
+                self._sync_subscriptions.append(self.create_subscription(
+                    self._episode_string, DIAGNOSTICS, lambda msg: self._observe_startup(DIAGNOSTICS, msg), 2))
+                metadata['time']['synchronization_source'] = TOPIC
+                metadata['clock_domains'] = dict(CLOCK_DOMAINS, synchronization='atomic ObservationSnapshot v1')
+            metadata['recording']['topics'] = list(self.topics)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             while True:
                 self._episode_path = self.output_root / f"record_{stamp}_{uuid4().hex[:8]}"
@@ -616,7 +644,13 @@ class SimRecorder(Node):
                 self._matched = self._ready_complete = False
                 cameras = {v['topic']:dict(frame=v['frame'],resolution=v['resolution'])
                            for v in metadata['cameras'].values()}
-                self._readiness = StartupSamples(self._stream_kinds,cameras,self.readiness_max_age)
+                kinds = dict(self._stream_kinds)
+                if sync:
+                    kinds[TOPIC] = 'observation'
+                    kinds[DIAGNOSTICS] = 'diagnostics'
+                self._readiness = StartupSamples(kinds,cameras,self.readiness_max_age)
+                if sync:
+                    self._readiness.expected = (episode['episode_id'], sync['simulation_session_id'])
                 metadata['recording_readiness'] = dict(version=1,status='starting',
                     session_id=self._episode_path.name,recorder_node=self._bag_node_name,
                     writer_admission_verified=False)
@@ -643,7 +677,7 @@ class SimRecorder(Node):
             self._outcome_frame = metadata["bfm"]["task_state"]["frame"]
             self._outcome_state = None
             self._outcome_error = "No valid /bfm/success diagnostic received during recording"
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, ImportError, RuntimeError) as error:
             self._cancel_readiness()
             self._stop_failed = True
             self.recording_status("ERROR")
@@ -663,6 +697,14 @@ class SimRecorder(Node):
         try:
             if not (self._bag_path/'metadata.yaml').stat().st_size:
                 return False
+            if (self._recording_metadata or {}).get('time', {}).get('synchronization_source') == '/bfm/observation':
+                import yaml
+                from .observation_sync import TOPIC, DIAGNOSTICS
+                info = yaml.safe_load((self._bag_path/'metadata.yaml').read_text())
+                counts = {t['topic_metadata']['name']: t['message_count']
+                          for t in info['rosbag2_bagfile_information']['topics_with_message_count']}
+                if counts.get(TOPIC, 0) < 2 or not counts.get(DIAGNOSTICS):
+                    return False
             files = list(self._bag_path.glob('*.mcap'))
             if not files:
                 return False
@@ -674,7 +716,8 @@ class SimRecorder(Node):
                     if stream.read(8) != b'\x89MCAP0\r\n':
                         return False
             return True
-        except (OSError,ValueError):
+        except Exception as error:
+            self.get_logger().error(f"Cannot verify bag closure: {error}")
             return False
 
     def _report_saved(self, metadata_saved):
@@ -753,7 +796,7 @@ class SimRecorder(Node):
         self._process = None
         if not self._bag_finalized():
             self._stop_failed = True
-            self._outcome_requires_review('Missing finalized MCAP/footer or rosbag metadata.yaml')
+            self._outcome_requires_review('Missing finalized MCAP/footer, metadata.yaml or required observation counts')
         result = self._write_outcome()
         self._report_saved(result)
         return result

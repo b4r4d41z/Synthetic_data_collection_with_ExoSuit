@@ -281,6 +281,13 @@ class CollectionExtension(omni.ext.IExt):
                 "self_collisions": True,
             }
         from isaac_eff_control.bfm_contract import scene_configuration
+        import os
+        mode = os.environ.get("OBSERVATION_SYNC", "0")
+        if mode not in ("0", "1"):
+            raise ValueError("OBSERVATION_SYNC must be 0 or 1")
+        if mode == "1":
+            from isaac_eff_control.observation_sync import contract
+            episode["observation_sync"] = contract()
         episode["scene_configuration"] = scene_configuration(self.config_path)
         episode["state_parameters"] = dict(self.parameters, object_prim_path=episode["object_prim_path"])
         self.episode_channel.publish("prepared", episode)
