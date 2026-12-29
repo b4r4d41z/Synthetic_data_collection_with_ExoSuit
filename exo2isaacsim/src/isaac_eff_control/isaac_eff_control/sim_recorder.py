@@ -570,8 +570,11 @@ class SimRecorder(Node):
                 planned = episode.get("body_poses") or {}
                 roles = {episode["object_prim_path"], episode["container_prim_path"]}
                 expected_mode = "source_synchronized" if "observation_sync" in episode else "legacy"
+                version = generation.get("randomization_version")
+                if type(version) is not int or version != VERSION:
+                    raise ValueError(f"Unsupported scene randomization version {version!r}; expected {VERSION}. "
+                                     "Run the simulator and recorder from the same revision")
                 if (generation.get("scene") != SCENE or not valid_seed(generation.get("seed"))
-                        or generation.get("randomization_version") != VERSION
                         or set(verified) != roles or set(planned) != roles
                         or generation.get("observation_mode") != expected_mode):
                     raise ValueError("Missing verified initial scene metadata for the playing episode")

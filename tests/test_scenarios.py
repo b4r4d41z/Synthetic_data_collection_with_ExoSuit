@@ -18,6 +18,7 @@ ROOT = recording.ROOT
 sys.path.insert(0, str(ROOT/'exo2isaacsim/src/isaac_eff_control'))
 from isaac_eff_control.scenarios import DEFAULT, SCENARIOS, scenario, scenario_for_stage
 from isaac_eff_control.bfm_contract import scene_configuration, state_defaults
+from isaac_eff_control.scene_options import VERSION
 
 ROOT = recording.ROOT
 
@@ -56,6 +57,11 @@ class SelectorTests(unittest.TestCase):
         self.assertIn('ORANGE_SPAWN_MODE', result.stderr)
         self.assertNotIn('Starting Isaac', result.stdout)
         self.env['ORANGE_SPAWN_MODE'] = 'five_points'
+        result = self.launch(name)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('five_points has been removed. Use grid_3x3', result.stderr)
+        self.assertNotIn('Starting Isaac', result.stdout)
+        self.env['ORANGE_SPAWN_MODE'] = 'grid_3x3'
         self.env['SCENE_RESET_MODE'] = 'repeat'
         result = self.launch(name)
         self.assertNotEqual(result.returncode, 0)
@@ -74,7 +80,7 @@ printf '%s %s %s\n' "$OBSERVATION_SYNC" "$ORANGE_SPAWN_MODE" "$SCENE_SEED"
                 self.env['SCENE_SEED'] = seed
                 result = self.launch(name)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(f'1 five_points {seed}', result.stdout)
+                self.assertIn(f'1 grid_3x3 {seed}', result.stdout)
 
     def test_unknown_paths_empty_names_and_conflicting_selectors_fail(self):
         for arg,env in (('unknown',None),('../sorting_v1',None),('',None),
@@ -141,7 +147,7 @@ class RecorderScenarioTests(unittest.TestCase):
             if name == 'v1_3_manipulation_orange_left':
                 pose = [0., 0., 0., 0., 0., 0., 1.]
                 episode['body_poses'] = {episode[k]: pose for k in ('object_prim_path', 'container_prim_path')}
-                episode['scene_generation'] = dict(scene=name, seed=42, randomization_version=1,
+                episode['scene_generation'] = dict(scene=name, seed=42, randomization_version=VERSION,
                     observation_mode='legacy', applied_body_poses=episode['body_poses'])
             # Sender and receiver may use different source/install file paths.
             episode['scene_configuration']['file']='/another/process/config.json'

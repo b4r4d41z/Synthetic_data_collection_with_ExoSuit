@@ -5,14 +5,21 @@ from pathlib import Path
 import re
 
 SCENE = "v1_3_manipulation_orange_left"
-VERSION = 1
+VERSION = 2
 MAX_SEED = (1 << 64) - 1
-MODES = ("random", "center", "five_points")
+MODES = ("random", "center", "grid_3x3")
 ENV_KEYS = ("ORANGE_SPAWN_MODE", "SCENE_SEED", "SCENE_RESTORE_FILE", "SCENE_RESTORE_MODE")
 
 
 def valid_seed(seed):
     return type(seed) is int and 0 <= seed <= MAX_SEED
+
+
+def validate_spawn_mode(mode):
+    if mode == "five_points":
+        raise ValueError("ORANGE_SPAWN_MODE=five_points has been removed. Use grid_3x3.")
+    if mode not in MODES:
+        raise ValueError(f"ORANGE_SPAWN_MODE must be one of {', '.join(MODES)}")
 
 
 def launch_options(scene, defaults=None, env=None):
@@ -28,8 +35,7 @@ def launch_options(scene, defaults=None, env=None):
         return {}
     defaults = defaults or {}
     mode = env.get("ORANGE_SPAWN_MODE", defaults.get("spawn_mode", "random"))
-    if mode not in MODES:
-        raise ValueError(f"ORANGE_SPAWN_MODE must be one of {', '.join(MODES)}")
+    validate_spawn_mode(mode)
     seed = defaults.get("seed")
     if "SCENE_SEED" in env:
         raw = env["SCENE_SEED"]

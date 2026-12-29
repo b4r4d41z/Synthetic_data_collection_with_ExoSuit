@@ -20,7 +20,7 @@ import test_recording_pipeline as harness
 from test_physics_object_pool import LiveBody, module as physics
 from test_v1_manipulation_scenes import compare_prims
 from isaac_eff_control.bfm_contract import scene_configuration, state_defaults
-from isaac_eff_control.scene_options import ENV_KEYS, SCENE, launch_options
+from isaac_eff_control.scene_options import ENV_KEYS, MODES, SCENE, VERSION, launch_options
 from isaac_eff_control.scenarios import scenario
 
 ROOT = harness.ROOT
@@ -49,8 +49,9 @@ def clean_env(**kwargs):
     return {**{k: v for k, v in os.environ.items() if k not in (*ENV_KEYS, "SCENE_RESET_MODE")}, **kwargs}
 
 
-def applied_episode(stage, episode, synchronized=False):
-    bodies = {path: LiveBody() for path in episode["body_poses"]}
+def applied_episode(stage, episode, synchronized=False, *, bodies=None):
+    if bodies is None:
+        bodies = {path: LiveBody() for path in episode["body_poses"]}
     pool = physics.PhysicsObjectPool(stage, episode, Mock())
     pool.bind(SimpleNamespace(create_rigid_body_view=bodies.__getitem__))
     pool.apply_episode()
@@ -99,26 +100,54 @@ class GeometryTests(unittest.TestCase):
             for end, offset in (("min", -.06), ("max", .06)):
                 self.assertAlmostEqual(region[f"{axis}_{end}"], centre[index]+offset-.1, places=14)
             self.assertAlmostEqual(region[axis+"_max"]-region[axis+"_min"], .12, places=14)
-        points = planner_module.points(region)
-        self.assertEqual(set(points.values()) - {points["center"]},
-                         {(region["x_"+x], region["y_"+y]) for x in ("min", "max") for y in ("min", "max")})
+        grid = planner_module.points(region)
+        xs = (0.8448664420853417, 0.9048664420853417, 0.9648664420853417)
+        ys = (4.281446304321289, 4.341446304321289, 4.401446304321289)
+        self.assertEqual(grid, {
+            "xmin_ymin": (xs[0], ys[0]), "xmin_ymid": (xs[0], ys[1]), "xmin_ymax": (xs[0], ys[2]),
+            "xmid_ymin": (xs[1], ys[0]), "center": (xs[1], ys[1]), "xmid_ymax": (xs[1], ys[2]),
+            "xmax_ymin": (xs[2], ys[0]), "xmax_ymid": (xs[2], ys[1]), "xmax_ymax": (xs[2], ys[2]),
+        })
+        self.assertEqual(len(set(grid.values())), 9)
+        for axis in (xs, ys):
+            np.testing.assert_allclose(np.diff(axis), [.06, .06], atol=1e-15, rtol=0)
 
-    def test_five_points_all_selectable_and_no_intermediates(self):
-        points = planner_module.points(self.settings["object_spawn_region"])
-        planner = self.planner(ORANGE_SPAWN_MODE="five_points", SCENE_SEED="42")
-        placement = planner.orange_scene
-        placement._geometry()
+    def test_grid_all_points_selectable_with_seeded_uniform_choice(self):
+        grid = planner_module.points(self.settings["object_spawn_region"])
+        planner = self.planner(ORANGE_SPAWN_MODE="grid_3x3", SCENE_SEED="random")
         selected = set()
-        # Record actual preflight and selection for independent seeds, while
-        # avoiding repeated USD stage creation.
-        for seed in range(24):
-            placement.options["seed"] = seed
-            placement.previous = None
-            episode = planner.randomize()
-            point = episode["scene_generation"]["point_id"]
-            selected.add(point)
-            self.assertEqual(tuple(episode["position"][:2]), points[point])
-        self.assertEqual(selected, set(points))
+        previous_point = None
+        repeated_point = False
+        with patch.object(planner_module.secrets, "randbits", side_effect=range(64)):
+            for seed in range(64):
+                episode = planner.randomize()
+                generation = episode["scene_generation"]
+                point = generation["point_id"]
+                self.assertEqual(generation["seed"], seed)
+                self.assertEqual(point, planner_module.stream(seed, "grid_point_selection").choice(tuple(grid)))
+                self.assertEqual(tuple(episode["position"][:2]), grid[point])
+                repeated_point |= point == previous_point
+                selected.add(point)
+                previous_point = point
+        self.assertEqual(selected, set(grid))
+        self.assertTrue(repeated_point, "Adjacent episodes may independently select the same point")
+
+    def test_container_pose_constant_for_all_modes_and_seeds(self):
+        baseline = None
+        for mode in MODES:
+            for seed in ("0", "42", "random"):
+                with self.subTest(mode=mode, seed=seed):
+                    planner = self.planner(SCENE_SEED=seed, ORANGE_SPAWN_MODE=mode)
+                    with patch.object(planner_module.secrets, "randbits", side_effect=[101, 102]):
+                        for _ in range(2):
+                            episode = planner.randomize()
+                            container = episode["body_poses"][C]
+                            if baseline is None:
+                                baseline = container
+                            self.assertEqual(container, baseline)
+                            self.assertEqual(episode["scene_generation"]["container_fixed_center_m"],
+                                             {"x": 1.023, "y": 4.055})
+                            self.assertEqual(episode["scene_generation"]["randomization_version"], VERSION)
 
     def test_center_exact_and_orientation_independent(self):
         planner = self.planner(ORANGE_SPAWN_MODE="center")
@@ -181,7 +210,7 @@ class GeometryTests(unittest.TestCase):
                         self.assertTrue(region[axis+"_min"] <= value <= region[axis+"_max"])
 
     def test_fixed_seed_stop_and_live_readback(self):
-        planner = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="five_points")
+        planner = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="grid_3x3")
         stopped = SimpleNamespace(value=True)
         handle = SimpleNamespace(stop=Mock(), phase="playing")
         life = runtime.CollectionLifecycle(planner, lambda: handle, lambda: stopped.value)
@@ -205,6 +234,11 @@ class GeometryTests(unittest.TestCase):
             self.assertEqual(second["scene_generation"]["point_id"], first["scene_generation"]["point_id"])
             self.assertEqual(second["scene_generation"]["seed"], 42)
             self.assertNotIn("applied_body_poses", second["scene_generation"])
+            bodies[C].pose[0, 0] += .1  # Contact may displace the live container.
+            bodies[C].velocity.fill(3.)
+            applied_episode(self.stage, second, bodies=bodies)
+            np.testing.assert_allclose(bodies[C].pose[0], first["body_poses"][C], atol=1e-6, rtol=0)
+            np.testing.assert_array_equal(bodies[C].velocity, 0.)
             attempts.add(second["episode_id"])
             stopped.value = False
             life.play()
@@ -223,7 +257,7 @@ class GeometryTests(unittest.TestCase):
         self.assertNotEqual(first["episode_id"], second["episode_id"])
 
     def test_restore_both_methods_and_reject_incompatible_or_outside(self):
-        original = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="five_points").randomize()
+        original = self.planner(SCENE_SEED="42", ORANGE_SPAWN_MODE="grid_3x3").randomize()
         with TemporaryDirectory() as directory:
             file = Path(directory)/"episode.json"
 
@@ -233,8 +267,9 @@ class GeometryTests(unittest.TestCase):
 
             original["scene_generation"]["reset_mode"] = "new"  # Old recording metadata.
             adjusted = deepcopy(original)
-            # A valid recorded pose deliberately different from the seed's sampled pose.
-            adjusted["body_poses"][C][1] = 4.05
+            # A valid recorded orange yaw different from the seed's sampled yaw.
+            adjusted["body_poses"][O][3:] = [0., 0., 0., 1.]
+            self.assertNotEqual(adjusted["body_poses"][O], original["body_poses"][O])
             for method, recorded in (("seed", original), ("transforms", adjusted)):
                 planner = restore(method, recorded)
                 first = planner.randomize()
@@ -253,12 +288,24 @@ class GeometryTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "point"):
                 restore("transforms", moved).randomize()
             moved = deepcopy(original)
-            moved["scene_generation"]["scene"] = "other"
-            with self.assertRaisesRegex(ValueError, "assets differ"):
-                restore("seed", moved).randomize()
+            moved["scene_generation"]["config_sha256"] = "historical-fingerprint"
+            for method in ("seed", "transforms"):
+                with self.assertRaisesRegex(ValueError, "configuration fingerprint.*original repository revision"):
+                    restore(method, moved).randomize()
+            historical = deepcopy(original)
+            historical["scene_generation"].update(randomization_version=1, spawn_mode="five_points",
+                                                    repository_commit="0a896c865360791f740af1f79c8b3d0233028983")
+            for method in ("seed", "transforms"):
+                with self.assertRaisesRegex(ValueError, "version 1; expected 2.*recorded commit '0a896c8"):
+                    restore(method, historical).randomize()
+            for index, value in ((1, 4.05), (5, .001)):
+                moved = deepcopy(original)
+                moved["body_poses"][C][index] = value
+                with self.assertRaisesRegex(ValueError, "recorded container pose differs"):
+                    restore("transforms", moved).randomize()
 
     def test_rejection_diagnostics_bounded_and_previous_plan_unchanged(self):
-        planner = self.planner(SCENE_SEED="random", ORANGE_SPAWN_MODE="five_points")
+        planner = self.planner(SCENE_SEED="random", ORANGE_SPAWN_MODE="grid_3x3")
         draws = patch.object(planner_module.secrets, "randbits", return_value=42)
         draws.start()
         self.addCleanup(draws.stop)
@@ -288,7 +335,7 @@ class GeometryTests(unittest.TestCase):
         orange[:2] = [1.04, 4.18]
         placement.orange = dict(x_min=1., x_max=1.05, y_min=4.15, y_max=4.25)
         with self.assertRaisesRegex(ValueError, "intersects container"):
-            placement._validate_pair(orange, episode["body_poses"][C])
+            placement._validate_orange(orange, placement._fixed_container()[1])
         placement.orange = self.settings["object_spawn_region"]
         with Usd.EditContext(self.stage, self.stage.GetSessionLayer()):
             prim = UsdGeom.Cube.Define(self.stage, "/World/TestObstacle")
@@ -299,24 +346,66 @@ class GeometryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "/World/TestObstacle"):
             planner.randomize()
 
-    def test_container_effective_region_offset_and_rotated_extents(self):
+    def test_container_origin_orientation_and_collision_support_height(self):
         planner = self.planner(SCENE_SEED="42")
+        # Shift the modeled tabletop within the original support tolerance.
+        height = .7505
+        self.support.return_value = [[(x, y, height) for x, y, _ in t] for t in table()]
         episode = planner.randomize()
-        info = episode["scene_generation"]
-        box = info["container_table_outer_region_m"]
-        self.assertAlmostEqual(box["x_max"]-box["x_min"], .0047664606811, places=10)
-        self.assertAlmostEqual(box["y_max"]-box["y_min"], .13)
-        self.assertAlmostEqual(episode["container_position"][0] - .08494214117424082,
-                               (box["x_max"] + box["x_min"])/2, delta=.0024)
-        orientation = planner_module.yaw_quaternion(.3)
-        low, high = planner_module.rotated_bounds(planner.orange_scene.box_vertices, orientation)
-        self.assertGreater(high[0]-low[0], .4027)
-        with self.assertRaisesRegex(ValueError, "no supported X interval"):
-            planner.orange_scene._effective_box_region((low, high))
-        # Verify center is not the origin for a feasible small nonzero yaw.
-        self.settings["container_yaw_min"] = self.settings["container_yaw_max"] = .015
-        rotated = self.planner(SCENE_SEED="42").randomize()
-        self.assertNotEqual(rotated["body_poses"][C][3:], [0., 0., 0., 1.])
+        region = episode["scene_generation"]["container_table_outer_region_m"]
+        self.assertAlmostEqual(region["x_max"]-region["x_min"], .0047664606811, places=10)
+        self.assertAlmostEqual(region["y_max"]-region["y_min"], .13)
+        pose = episode["body_poses"][C]
+        self.assertAlmostEqual(pose[0], 1.1079421411742407, places=14)
+        self.assertEqual(pose[1], 4.055)
+        self.assertEqual(pose[3:], planner_module.quaternion_values(planner.orange_scene.box_rotation))
+        vertices = planner.orange_scene.box_vertices
+        bounds = (vertices.min(axis=0) + pose[:3], vertices.max(axis=0) + pose[:3])
+        np.testing.assert_allclose((bounds[0]+bounds[1])[:2]/2, [1.023, 4.055], atol=1e-14, rtol=0)
+        self.assertAlmostEqual(bounds[0][2], height, places=14)
+        np.testing.assert_allclose(episode["container_transform"][3], [*pose[:3], 1.])
+
+    def test_fixed_container_coordinates_and_workspace_fail_without_resampling(self):
+        for center in ({"x": False, "y": 4.055}, {"x": float("nan"), "y": 4.055}, {"x": 1.04, "y": 4.055}):
+            with self.subTest(center=center), self.assertRaisesRegex(ValueError, "container_fixed_center|Fixed container centre"):
+                planner_module.validate_configuration(dict(self.settings, container_fixed_center=center))
+        # Within the nominal region, but outside the supported strip.
+        self.settings["container_fixed_center"] = {"x": 1.0, "y": 4.055}
+        planner = self.planner(SCENE_SEED="42")
+        with patch.object(planner.orange_scene, "_sample") as sample:
+            with self.assertRaisesRegex(ValueError, r"Fixed container centre \(1.0, 4.055\).*table-supported"):
+                planner.randomize()
+            sample.assert_not_called()
+        self.settings["container_fixed_center"] = {"x": 1.023, "y": 4.055}
+        self.settings["left_arm_workspace"]["placement"] = {"min": [0, 0, 0], "max": [.5, 5, 1]}
+        planner = self.planner(SCENE_SEED="42")
+        with patch.object(planner.orange_scene, "_sample") as sample:
+            with self.assertRaisesRegex(ValueError, "placement at.*workspace"):
+                planner.randomize()
+            sample.assert_not_called()
+
+    def test_grid_fails_preflight_on_invalid_edge_midpoint_before_selection(self):
+        planner = self.planner(ORANGE_SPAWN_MODE="grid_3x3", SCENE_SEED="42")
+        self.settings["max_attempts"] = 2
+        point = planner_module.points(self.settings["object_spawn_region"])["xmin_ymid"]
+        real_validate = planner.orange_scene._validate_orange
+        real_stream = planner_module.stream
+        visited = []
+
+        def validate(pose, bounds):
+            visited.append(tuple(pose[:2]))
+            if visited[-1] == point:
+                raise ValueError("fixture obstacle blocks edge midpoint")
+            real_validate(pose, bounds)
+
+        with patch.object(planner.orange_scene, "_validate_orange", side_effect=validate), \
+             patch.object(planner_module, "stream", wraps=real_stream) as stream:
+            with self.assertRaisesRegex(ValueError, "xmin_ymid.*0.8448664420853417.*4.341446304321289"
+                                                     ".*2 attempts.*fixture obstacle"):
+                planner.randomize()
+            self.assertNotIn("grid_point_selection", [call.args[1] for call in stream.call_args_list])
+        self.assertEqual(visited.count(point), 2)
+        self.assertIsNone(planner.last_episode)
 
     def test_full_support_rejects_hole_between_probes(self):
         from test_orange_planner.orange_support import covers_rectangle
@@ -375,7 +464,7 @@ class RecordingTests(unittest.TestCase):
         self.modules["dynamic_biped.msg"].ObservationSnapshot = SimpleNamespace
         stage = Usd.Stage.Open(str(SPEC["stage"]))
         cfg = runtime.load_configuration(SPEC["config"], ROOT)
-        with patch.dict(os.environ, clean_env(SCENE_SEED="42"), clear=True), \
+        with patch.dict(os.environ, clean_env(SCENE_SEED="42", ORANGE_SPAWN_MODE="grid_3x3"), clear=True), \
              patch.object(planner_module.subprocess, "check_output", return_value="fixture-commit"):
             planner = runtime.SceneRandomizer(stage, cfg, ROOT)
             planner.orange_scene = planner_module.OrangeScene(planner)
@@ -398,7 +487,13 @@ class RecordingTests(unittest.TestCase):
                 send("playing", old)
                 with self.assertRaisesRegex(ValueError, "verified initial scene"):
                     node.episode_metadata()
+                old = deepcopy(plan)
+                old["scene_generation"]["randomization_version"] = 1
+                send("playing", old)
+                with self.assertRaisesRegex(ValueError, "randomization version 1; expected 2"):
+                    node.episode_metadata()
                 send("playing", plan)
+
                 def open_bag(*args, **kwargs):
                     before_open = json.loads(node._episode_pub.publish.call_args.args[0].data)
                     self.assertEqual(before_open["event_type"], "recording_prepared")
@@ -411,6 +506,12 @@ class RecordingTests(unittest.TestCase):
                 self.assertIn("_seed_42_", path.name)
                 recorded = json.loads((path/"episode.json").read_text())["bfm"]["episode"]
                 self.assertEqual(recorded, plan)
+                metadata = recorded["scene_generation"]
+                self.assertEqual(metadata["seed"], 42)
+                self.assertEqual(metadata["spawn_mode"], "grid_3x3")
+                self.assertIn(metadata["point_id"], planner_module.points(cfg["randomization"]["object_spawn_region"]))
+                self.assertEqual(metadata["container_fixed_center_m"], {"x": 1.023, "y": 4.055})
+                self.assertEqual(metadata["randomization_version"], VERSION)
                 self.assertEqual("/bfm/observation" in node.topics, sync)
                 harness.finalized_bag(node._bag_path)
                 counts = {"/bfm/observation": 2, "/bfm/observation/diagnostics": 1} if sync else {}

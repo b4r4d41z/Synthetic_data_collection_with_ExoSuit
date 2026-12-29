@@ -121,7 +121,7 @@
     "pool_path": "/World/Task/Things",
     "parking_path": "/World/Task/ThingsParking",
     "fixed_layout": "B",
-    "version": 1,
+    "version": 2,
     "spawn_mode": "random",
     "container_spawn_region": {
       "x_min": 0.95,
@@ -129,8 +129,10 @@
       "y_min": 3.99,
       "y_max": 4.12
     },
-    "container_yaw_min": 0.0,
-    "container_yaw_max": 0.0,
+    "container_fixed_center": {
+      "x": 1.023,
+      "y": 4.055
+    },
     "orange_edge_margin_m": 0.005,
     "left_arm_workspace": {
       "orange": null,
